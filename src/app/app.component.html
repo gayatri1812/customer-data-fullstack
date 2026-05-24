@@ -1,0 +1,27 @@
+<!-- Navbar -->
+<mat-toolbar color="primary" *ngIf="isAuthenticated$ | async" class="navbar">
+  <span class="navbar-title">{{ title }}</span>
+  <span class="spacer"></span>
+  
+  <div *ngIf="currentUser$ | async as user" class="user-info">
+    <span class="welcome-text">Welcome, {{ user.name }}</span>
+    <button mat-icon-button [matMenuTriggerFor]="userMenu" class="user-menu-btn">
+      <mat-icon>account_circle</mat-icon>
+    </button>
+    
+    <mat-menu #userMenu="matMenu">
+      <div mat-menu-item disabled class="user-menu-header">
+        <div>{{ user.email }}</div>
+        <div class="role-badge">{{ user.role | titlecase }}</div>
+      </div>
+      <mat-divider></mat-divider>
+      <button mat-menu-item (click)="logout()" class="logout-btn">
+        <mat-icon>logout</mat-icon>
+        <span>Logout</span>
+      </button>
+    </mat-menu>
+  </div>
+</mat-toolbar>
+
+<!-- Main Content -->
+<router-outlet />

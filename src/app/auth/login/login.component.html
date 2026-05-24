@@ -1,0 +1,54 @@
+<div class="login-container">
+  <div class="login-card">
+    <h1 class="login-title">Customer Management System</h1>
+    <p class="login-subtitle">Sign in to your account</p>
+
+    <form (ngSubmit)="onLogin()" class="login-form">
+      <mat-form-field class="full-width">
+        <mat-label>Email</mat-label>
+        <input matInput [(ngModel)]="email" name="email" type="email" placeholder="your@email.com" [disabled]="isLoading">
+      </mat-form-field>
+
+      <mat-form-field class="full-width">
+        <mat-label>Password</mat-label>
+        <input matInput [(ngModel)]="password" name="password" type="password" placeholder="Enter password" [disabled]="isLoading">
+      </mat-form-field>
+
+      <mat-form-field class="full-width">
+        <mat-label>Role</mat-label>
+        <mat-select [(ngModel)]="role" name="role" [disabled]="isLoading">
+          <mat-option value="admin">Admin</mat-option>
+          <mat-option value="manager">Manager</mat-option>
+          <mat-option value="user">User</mat-option>
+        </mat-select>
+      </mat-form-field>
+
+      <button mat-raised-button color="primary" type="submit" class="login-btn" [disabled]="isLoading">
+        <mat-spinner *ngIf="isLoading" diameter="20"></mat-spinner>
+        <span *ngIf="!isLoading">Sign In</span>
+      </button>
+    </form>
+
+    <div class="demo-section">
+      <h3>Demo Credentials</h3>
+      <div class="demo-buttons">
+        <button mat-stroked-button *ngFor="let demo of demoCredentials" 
+                (click)="useDemoCredentials(demo)" 
+                [disabled]="isLoading"
+                class="demo-btn">
+          {{ demo.role | titlecase }}
+        </button>
+      </div>
+      <p class="demo-note">Click any role to auto-fill credentials</p>
+    </div>
+
+    <div class="features-list">
+      <h3>Features by Role</h3>
+      <ul>
+        <li><strong>Admin:</strong> Full access to all customers and operations</li>
+        <li><strong>Manager:</strong> Can view and edit customers</li>
+        <li><strong>User:</strong> View-only access to customers</li>
+      </ul>
+    </div>
+  </div>
+</div>
