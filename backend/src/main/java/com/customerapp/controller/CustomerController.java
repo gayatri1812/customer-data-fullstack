@@ -33,9 +33,12 @@ public class CustomerController {
     public ResponseEntity<ApiResponse<PaginatedResponse<CustomerDTO>>> getAllCustomers(
             @RequestParam(defaultValue = "1") int page,
             @RequestParam(defaultValue = "10") int pageSize,
-            @RequestParam(required = false) String search) {
+            @RequestParam(required = false) String search,
+            @RequestParam(defaultValue = "createdAt") String sortBy,
+            @RequestParam(defaultValue = "desc") String sortDir) {
         try {
-            PaginatedResponse<CustomerDTO> response = customerService.getAllCustomers(page, pageSize, search);
+            PaginatedResponse<CustomerDTO> response =
+                    customerService.getAllCustomers(page, pageSize, search, sortBy, sortDir);
             return ResponseEntity.ok(ApiResponse.success(response, "Customers retrieved successfully"));
         } catch (Exception e) {
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)

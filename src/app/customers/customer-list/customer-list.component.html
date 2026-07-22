@@ -26,13 +26,7 @@
       <button mat-raised-button color="primary" (click)="addCustomer()" class="add-btn" matTooltip="Add new customer">
         + Add Customer
       </button>
-      <button mat-icon-button (click)="undo()" [disabled]="historyIndex <= 0" matTooltip="Undo (Ctrl+Z)">
-        <mat-icon>undo</mat-icon>
-      </button>
-      <button mat-icon-button (click)="redo()" [disabled]="historyIndex >= history.length - 1" matTooltip="Redo (Ctrl+Y)">
-        <mat-icon>redo</mat-icon>
-      </button>
-      <button mat-icon-button (click)="exportToCSV()" matTooltip="Export to CSV">
+      <button mat-icon-button (click)="exportToCSV()" matTooltip="Export all matching rows to CSV">
         <mat-icon>download</mat-icon>
       </button>
       <button mat-icon-button (click)="fileInput.click()" matTooltip="Import from CSV">
@@ -45,7 +39,7 @@
   <div class="search-section">
     <mat-form-field class="search-field">
       <mat-label>Search customers...</mat-label>
-      <input matInput [(ngModel)]="searchTerm" (keyup)="onSearchChange()" placeholder="Name, ID, or City">
+      <input matInput [(ngModel)]="searchTerm" (ngModelChange)="onSearchChange()" placeholder="Name, nominee, email, phone or city">
       <mat-icon matSuffix>search</mat-icon>
     </mat-form-field>
     <div class="bulk-actions" *ngIf="selection.selected.length > 0">
@@ -58,21 +52,24 @@
   </div>
 
   <!-- Empty State -->
-  <div class="empty-state" *ngIf="dataSource.data.length === 0">
+  <div class="empty-state" *ngIf="!isLoading && dataSource.data.length === 0">
     <mat-icon class="empty-icon">inventory_2</mat-icon>
     <h2>No Customers Found</h2>
-    <p>Start by adding a new customer or importing from CSV</p>
+    <p *ngIf="searchTerm">No customers match "{{ searchTerm }}". Try a different search.</p>
+    <p *ngIf="!searchTerm">Start by adding a new customer or importing from CSV</p>
     <button mat-raised-button color="primary" (click)="addCustomer()">
       + Add Your First Customer
     </button>
   </div>
 
   <div class="table-wrapper" *ngIf="dataSource.data.length > 0">
-    <table mat-table [dataSource]="dataSource" matSort class="customer-table">
+    <table mat-table [dataSource]="dataSource" matSort
+           [matSortActive]="defaultSortBy" [matSortDirection]="defaultSortDir"
+           (matSortChange)="onSortChange($event)" class="customer-table">
       <!-- Checkbox Column -->
       <ng-container matColumnDef="select">
         <th mat-header-cell *matHeaderCellDef>
-          <mat-checkbox [checked]="isAllSelected()" (change)="toggleAllRows()" matTooltip="Select all">
+          <mat-checkbox [checked]="isAllSelected()" (change)="toggleAllRows()" matTooltip="Select all on this page">
           </mat-checkbox>
         </th>
         <td mat-cell *matCellDef="let customer">
@@ -81,56 +78,65 @@
         </td>
       </ng-container>
 
+
       <!-- Name Column -->
       <ng-container matColumnDef="name">
-        <th mat-header-cell *matHeaderCellDef mat-sort-header> Customer Name </th>
+        <th mat-header-cell *matHeaderCellDef mat-sort-header="name"> Customer Name </th>
         <td mat-cell *matCellDef="let customer" [ngClass]="{'row-existing': customer.isExisting, 'row-new': !customer.isExisting}">
           <mat-form-field class="input-field">
-            <input matInput [(ngModel)]="customer.name" (blur)="validateCustomer(customer); saveCustomerToDatabase(customer)">
+            <input matInput [(ngModel)]="customer.name" (ngModelChange)="markDirty(customer)" (blur)="saveCustomerToDatabase(customer)">
           </mat-form-field>
-          <div class="error-message" *ngIf="errors[customer.id]?.['name']">{{ errors[customer.id]['name'] }}</div>
+          <div class="error-message" *ngIf="errors[customer.key]?.['name']">{{ errors[customer.key]['name'] }}</div>
+        </td>
+      </ng-container>
+
+      <!--Nominee Column -->
+        <ng-container matColumnDef="nominee">
+        <th mat-header-cell *matHeaderCellDef mat-sort-header="nominee"> Nominee </th>
+        <td mat-cell *matCellDef="let customer" [ngClass]="{'row-existing': customer.isExisting, 'row-new': !customer.isExisting}">
+          <mat-form-field class="input-field">
+            <input matInput [(ngModel)]="customer.nominee" (ngModelChange)="markDirty(customer)" (blur)="saveCustomerToDatabase(customer)">
+          </mat-form-field>
+          <div class="error-message" *ngIf="errors[customer.key]?.['nominee']">{{ errors[customer.key]['nominee'] }}</div>
         </td>
       </ng-container>
 
       <!-- Email Column -->
       <ng-container matColumnDef="email">
-        <th mat-header-cell *matHeaderCellDef mat-sort-header> Email </th>
+        <th mat-header-cell *matHeaderCellDef mat-sort-header="email"> Email </th>
         <td mat-cell *matCellDef="let customer">
           <mat-form-field class="input-field">
-            <input matInput [(ngModel)]="customer.email" (blur)="validateCustomer(customer); saveCustomerToDatabase(customer)" type="email">
+            <input matInput [(ngModel)]="customer.email" (ngModelChange)="markDirty(customer)" (blur)="saveCustomerToDatabase(customer)" type="email">
           </mat-form-field>
-          <div class="error-message" *ngIf="errors[customer.id]?.['email']">{{ errors[customer.id]['email'] }}</div>
+          <div class="error-message" *ngIf="errors[customer.key]?.['email']">{{ errors[customer.key]['email'] }}</div>
         </td>
       </ng-container>
 
       <!-- Phone Column -->
       <ng-container matColumnDef="phone">
-        <th mat-header-cell *matHeaderCellDef mat-sort-header> Phone </th>
+        <th mat-header-cell *matHeaderCellDef mat-sort-header="phone"> Phone </th>
         <td mat-cell *matCellDef="let customer">
           <mat-form-field class="input-field">
-            <input matInput [(ngModel)]="customer.phone" (blur)="validateCustomer(customer); saveCustomerToDatabase(customer)" type="tel">
+            <input matInput [(ngModel)]="customer.phone" (ngModelChange)="markDirty(customer)" (blur)="saveCustomerToDatabase(customer)" type="tel">
           </mat-form-field>
-          <div class="error-message" *ngIf="errors[customer.id]?.['phone']">{{ errors[customer.id]['phone'] }}</div>
+          <div class="error-message" *ngIf="errors[customer.key]?.['phone']">{{ errors[customer.key]['phone'] }}</div>
         </td>
       </ng-container>
 
-      <!-- ID Column -->
+      <!-- ID Column (server-generated UUID, read-only) -->
       <ng-container matColumnDef="id">
-        <th mat-header-cell *matHeaderCellDef mat-sort-header> Unique Customer ID </th>
+        <th mat-header-cell *matHeaderCellDef> Customer ID </th>
         <td mat-cell *matCellDef="let customer">
-          <mat-form-field class="input-field">
-            <input matInput [(ngModel)]="customer.id" (blur)="validateCustomer(customer); checkDuplicate(customer.id)">
-          </mat-form-field>
-          <div class="error-message" *ngIf="errors[customer.id]?.['id']">{{ errors[customer.id]['id'] }}</div>
-          <div class="duplicate-warning" *ngIf="duplicateWarnings[customer.id]?.['id']">{{ duplicateWarnings[customer.id]['id'] }}</div>
+          <span class="customer-id" *ngIf="customer.id" [matTooltip]="customer.id">{{ customer.id }}</span>
+          <span class="customer-id unsaved" *ngIf="!customer.id">Not saved yet</span>
         </td>
       </ng-container>
 
       <!-- Is Existing Column -->
       <ng-container matColumnDef="isExisting">
-        <th mat-header-cell *matHeaderCellDef mat-sort-header> Existing or New </th>
+        <th mat-header-cell *matHeaderCellDef mat-sort-header="isExisting"> Existing or New </th>
         <td mat-cell *matCellDef="let customer">
-          <mat-checkbox [(ngModel)]="customer.isExisting" (change)="updateSummary(); saveCustomerToDatabase(customer)">
+          <mat-checkbox [(ngModel)]="customer.isExisting" (change)="markDirty(customer); saveCustomerToDatabase(customer)">
             {{ customer.isExisting ? 'Existing' : 'New' }}
           </mat-checkbox>
         </td>
@@ -138,12 +144,12 @@
 
       <!-- City Column -->
       <ng-container matColumnDef="city">
-        <th mat-header-cell *matHeaderCellDef mat-sort-header> Customer Address City </th>
+        <th mat-header-cell *matHeaderCellDef mat-sort-header="city"> Customer Address City </th>
         <td mat-cell *matCellDef="let customer">
           <mat-form-field class="input-field">
-            <input matInput [(ngModel)]="customer.city" (blur)="validateCustomer(customer); saveCustomerToDatabase(customer)">
+            <input matInput [(ngModel)]="customer.city" (ngModelChange)="markDirty(customer)" (blur)="saveCustomerToDatabase(customer)">
           </mat-form-field>
-          <div class="error-message" *ngIf="errors[customer.id]?.['city']">{{ errors[customer.id]['city'] }}</div>
+          <div class="error-message" *ngIf="errors[customer.key]?.['city']">{{ errors[customer.key]['city'] }}</div>
         </td>
       </ng-container>
 
@@ -162,16 +168,11 @@
     </table>
   </div>
 
-  <mat-paginator [pageSizeOptions]="[10, 25, 50]" showFirstLastButtons pageSize="10" class="paginator"></mat-paginator>
-
-  <div class="button-group">
-    <button mat-raised-button color="primary" (click)="save()" class="save-btn">
-      Save Changes
-    </button>
-    <button mat-stroked-button (click)="cancel()" class="cancel-btn">
-      Cancel
-    </button>
-  </div>
-
-
+  <mat-paginator [length]="totalCount"
+                 [pageSize]="pageSize"
+                 [pageIndex]="pageIndex"
+                 [pageSizeOptions]="pageSizeOptions"
+                 (page)="onPageChange($event)"
+                 showFirstLastButtons
+                 class="paginator"></mat-paginator>
 </div>

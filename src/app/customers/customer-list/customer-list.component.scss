@@ -226,6 +226,23 @@
   font-weight: 500;
 }
 
+.customer-id {
+  display: inline-block;
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+  font-family: 'Roboto Mono', 'Consolas', monospace;
+  font-size: 11px;
+  color: rgba(0, 0, 0, 0.6);
+
+  &.unsaved {
+    font-style: italic;
+    color: #f57c00;
+  }
+}
+
 .warning-message {
   color: #ff9800;
   font-size: 11px;

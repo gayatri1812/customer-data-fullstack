@@ -2,7 +2,7 @@ import { Injectable } from '@angular/core';
 import { HttpClient, HttpParams, HttpErrorResponse } from '@angular/common/http';
 import { Observable, throwError, BehaviorSubject } from 'rxjs';
 import { catchError, tap } from 'rxjs/operators';
-import { ApiResponse, CustomerDTO, PaginatedResponse, ApiError } from '../models/api.model';
+import { ApiResponse, CustomerDTO, CustomerQuery, CustomerStatsDTO, PaginatedResponse, ApiError } from '../models/api.model';
 import { AuthService } from '../../auth/services/auth.service';
 
 @Injectable({
@@ -22,20 +22,39 @@ export class ApiService {
   ) {}
 
   /**
-   * Get all customers with optional pagination and filtering
+   * Get a page of customers. Paging, sorting and searching are all resolved by
+   * the server, so the client only ever holds the rows it is currently showing.
    */
-  getCustomers(page: number = 1, pageSize: number = 10, search?: string): Observable<PaginatedResponse<CustomerDTO>> {
+  getCustomers(query: CustomerQuery): Observable<ApiResponse<PaginatedResponse<CustomerDTO>>> {
     let params = new HttpParams()
-      .set('page', page.toString())
-      .set('pageSize', pageSize.toString());
+      .set('page', query.page.toString())
+      .set('pageSize', query.pageSize.toString());
 
-    if (search) {
-      params = params.set('search', search);
+    if (query.search) {
+      params = params.set('search', query.search);
+    }
+    if (query.sortBy) {
+      params = params.set('sortBy', query.sortBy);
+    }
+    if (query.sortDir) {
+      params = params.set('sortDir', query.sortDir);
     }
 
-    return this.http.get<PaginatedResponse<CustomerDTO>>(
+    return this.http.get<ApiResponse<PaginatedResponse<CustomerDTO>>>(
       `${this.API_BASE_URL}${this.CUSTOMERS_ENDPOINT}`,
       { params, headers: this.getHeaders() }
+    ).pipe(
+      catchError(error => this.handleError(error))
+    );
+  }
+
+  /**
+   * Aggregate counts across the whole dataset (not just the current page).
+   */
+  getCustomerStats(): Observable<ApiResponse<CustomerStatsDTO>> {
+    return this.http.get<ApiResponse<CustomerStatsDTO>>(
+      `${this.API_BASE_URL}${this.CUSTOMERS_ENDPOINT}/statistics/dashboard`,
+      { headers: this.getHeaders() }
     ).pipe(
       catchError(error => this.handleError(error))
     );

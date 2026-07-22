@@ -13,6 +13,7 @@ import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
@@ -20,15 +21,31 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class CustomerService {
 
+    /**
+     * Columns the client is allowed to sort by. Anything else falls back to the
+     * default so a caller cannot probe arbitrary entity properties.
+     */
+    private static final Set<String> SORTABLE_FIELDS = Set.of(
+            "name", "nominee", "email", "phone", "city", "isExisting", "createdAt", "updatedAt");
+    private static final String DEFAULT_SORT_FIELD = "createdAt";
+    private static final int MAX_PAGE_SIZE = 200;
+
     private final CustomerRepository customerRepository;
     private final AuditService auditService;
 
     public PaginatedResponse<CustomerDTO> getAllCustomers(int page, int pageSize, String search) {
-        Pageable pageable = PageRequest.of(page - 1, pageSize, Sort.by("createdAt").descending());
+        return getAllCustomers(page, pageSize, search, DEFAULT_SORT_FIELD, "desc");
+    }
+
+    public PaginatedResponse<CustomerDTO> getAllCustomers(int page, int pageSize, String search,
+                                                          String sortBy, String sortDir) {
+        int safePage = Math.max(page, 1);
+        int safePageSize = Math.min(Math.max(pageSize, 1), MAX_PAGE_SIZE);
+        Pageable pageable = PageRequest.of(safePage - 1, safePageSize, buildSort(sortBy, sortDir));
 
         Page<Customer> customerPage;
-        if (search != null && !search.isEmpty()) {
-            customerPage = customerRepository.searchCustomers(search, pageable);
+        if (search != null && !search.isBlank()) {
+            customerPage = customerRepository.searchCustomers(search.trim(), pageable);
         } else {
             customerPage = customerRepository.findAll(pageable);
         }
@@ -40,10 +57,16 @@ public class CustomerService {
         return PaginatedResponse.<CustomerDTO>builder()
                 .data(dtos)
                 .total(customerPage.getTotalElements())
-                .page(page)
-                .pageSize(pageSize)
+                .page(safePage)
+                .pageSize(safePageSize)
                 .totalPages(customerPage.getTotalPages())
                 .build();
+    }
+
+    private Sort buildSort(String sortBy, String sortDir) {
+        String field = sortBy != null && SORTABLE_FIELDS.contains(sortBy) ? sortBy : DEFAULT_SORT_FIELD;
+        Sort.Direction direction = "asc".equalsIgnoreCase(sortDir) ? Sort.Direction.ASC : Sort.Direction.DESC;
+        return Sort.by(direction, field);
     }
 
     public CustomerDTO getCustomerById(UUID id) {
@@ -59,6 +82,7 @@ public class CustomerService {
 
         Customer customer = Customer.builder()
                 .name(customerDTO.getName())
+                .nominee(customerDTO.getNominee())
                 .email(customerDTO.getEmail())
                 .phone(customerDTO.getPhone())
                 .isExisting(customerDTO.getIsExisting() != null ? customerDTO.getIsExisting() : false)
@@ -88,6 +112,7 @@ public class CustomerService {
         }
 
         customer.setName(customerDTO.getName());
+        customer.setNominee(customerDTO.getNominee());
         customer.setEmail(customerDTO.getEmail());
         customer.setPhone(customerDTO.getPhone());
         customer.setIsExisting(customerDTO.getIsExisting());
@@ -147,6 +172,7 @@ public class CustomerService {
         return CustomerDTO.builder()
                 .id(customer.getId())
                 .name(customer.getName())
+                .nominee(customer.getNominee())
                 .email(customer.getEmail())
                 .phone(customer.getPhone())
                 .isExisting(customer.getIsExisting())

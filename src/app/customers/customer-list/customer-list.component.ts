@@ -1,4 +1,4 @@
-import { Component, ViewChild } from '@angular/core';
+import { Component, OnDestroy, OnInit } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { MatTableModule, MatTableDataSource } from '@angular/material/table';
 import { MatCheckboxModule } from '@angular/material/checkbox';
@@ -7,28 +7,38 @@ import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatButtonModule } from '@angular/material/button';
 import { MatSnackBar, MatSnackBarModule } from '@angular/material/snack-bar';
 import { MatDialogModule, MatDialog } from '@angular/material/dialog';
-import { MatPaginatorModule, MatPaginator, PageEvent } from '@angular/material/paginator';
-import { MatSortModule, MatSort } from '@angular/material/sort';
+import { MatPaginatorModule, PageEvent } from '@angular/material/paginator';
+import { MatSortModule, Sort } from '@angular/material/sort';
 import { MatIconModule } from '@angular/material/icon';
 import { MatTooltipModule } from '@angular/material/tooltip';
 import { MatProgressSpinnerModule } from '@angular/material/progress-spinner';
 import { FormsModule } from '@angular/forms';
 import { SelectionModel } from '@angular/cdk/collections';
+import { BehaviorSubject, Observable, Subject, forkJoin, of } from 'rxjs';
+import { catchError, debounceTime, distinctUntilChanged, map, switchMap, takeUntil } from 'rxjs/operators';
 import { ApiService } from '../../api/services/api.service';
-import { CustomerDTO } from '../../api/models/api.model';
+import { ApiResponse, CustomerDTO, CustomerQuery, PaginatedResponse, SortDirection } from '../../api/models/api.model';
 
 interface Customer {
+  /** Stable client-side key: the server id once saved, a temp id before that. */
+  key: string;
   id?: string;
   name: string;
+  nominee: string;
   email: string;
   phone: string;
   isExisting: boolean;
   city: string;
+  /** True until the row has been persisted for the first time. */
+  isNew?: boolean;
+  /** Set on edit so a plain focus/blur does not trigger a pointless PUT. */
+  dirty?: boolean;
 }
 
-interface HistoryState {
-  data: Customer[];
-}
+const DEFAULT_SORT_BY = 'createdAt';
+const DEFAULT_SORT_DIR: SortDirection = 'desc';
+/** Matches MAX_PAGE_SIZE in CustomerService on the backend. */
+const MAX_SERVER_PAGE_SIZE = 200;
 
 @Component({
   selector: 'app-customer-list',
@@ -36,189 +46,205 @@ interface HistoryState {
   templateUrl: './customer-list.component.html',
   styleUrl: './customer-list.component.scss'
 })
-export class CustomerListComponent {
-  @ViewChild(MatPaginator) paginator!: MatPaginator;
-  @ViewChild(MatSort) sort!: MatSort;
+export class CustomerListComponent implements OnInit, OnDestroy {
 
-  displayedColumns: string[] = ['select', 'name', 'email', 'phone', 'id', 'isExisting', 'city', 'actions'];
-  dataSource = new MatTableDataSource<Customer>([
-    { id: '1', name: 'John Doe', email: 'john@example.com', phone: '+91-9876543210', isExisting: true, city: 'Mumbai' },
-    { id: '2', name: 'Jane Smith', email: 'jane@example.com', phone: '+91-9876543211', isExisting: false, city: 'Delhi' },
-    { id: '3', name: 'Bob Johnson', email: 'bob@example.com', phone: '+91-9876543212', isExisting: true, city: 'Mumbai' },
-    { id: '4', name: 'Alice Brown', email: 'alice@example.com', phone: '+91-9876543213', isExisting: false, city: 'Bangalore' },
-    { id: '5', name: 'Charlie Wilson', email: 'charlie@example.com', phone: '+91-9876543214', isExisting: true, city: 'Chennai' },
-    { id: '6', name: 'Diana Prince', email: 'diana@example.com', phone: '+91-9876543215', isExisting: false, city: 'Hyderabad' },
-    { id: '7', name: 'Eve Martin', email: 'eve@example.com', phone: '+91-9876543216', isExisting: true, city: 'Pune' },
-    { id: '8', name: 'Frank Miller', email: 'frank@example.com', phone: '+91-9876543217', isExisting: false, city: 'Kolkata' },
-    { id: '9', name: 'Grace Lee', email: 'grace@example.com', phone: '+91-9876543218', isExisting: true, city: 'Delhi' },
-    { id: '10', name: 'Henry Davis', email: 'henry@example.com', phone: '+91-9876543219', isExisting: false, city: 'Mumbai' },
-  ]);
-
+  displayedColumns: string[] = ['select', 'name', 'email', 'phone', 'id', 'isExisting', 'city', 'nominee', 'actions'];
+  dataSource = new MatTableDataSource<Customer>([]);
   selection = new SelectionModel<Customer>(true, []);
-  originalData: Customer[] = [];
-  searchTerm: string = '';
-  errors: { [customerId: string]: { [key: string]: string } } = {};
-  isLoading: boolean = false;
-  tempIdCounter: number = 0;
-  
-  // History management
-  history: HistoryState[] = [];
-  historyIndex: number = -1;
-  duplicateWarnings: { [customerId: string]: { [key: string]: string } } = {};
 
-  // Summary
+  searchTerm: string = '';
+  errors: { [rowKey: string]: { [field: string]: string } } = {};
+  isLoading: boolean = false;
+
+  // Server-driven paging state. The grid only ever holds the current page.
+  totalCount: number = 0;
+  pageIndex: number = 0;
+  pageSize: number = 10;
+  readonly pageSizeOptions = [10, 25, 50, 100];
+  readonly defaultSortBy = DEFAULT_SORT_BY;
+  readonly defaultSortDir = DEFAULT_SORT_DIR;
+
+  // Whole-dataset summary, from the statistics endpoint.
   totalCustomers: number = 0;
   existingCustomers: number = 0;
   newCustomers: number = 0;
 
+  private tempIdCounter: number = 0;
+  private readonly query$ = new BehaviorSubject<CustomerQuery>({
+    page: 1,
+    pageSize: 10,
+    sortBy: DEFAULT_SORT_BY,
+    sortDir: DEFAULT_SORT_DIR
+  });
+  private readonly searchInput$ = new Subject<string>();
+  private readonly destroy$ = new Subject<void>();
+
   constructor(
-    private snackBar: MatSnackBar, 
+    private snackBar: MatSnackBar,
     private dialog: MatDialog,
     private apiService: ApiService
   ) {}
 
   ngOnInit() {
-    this.loadCustomersFromDatabase();
-    this.dataSource.paginator = this.paginator;
-    this.dataSource.sort = this.sort;
-    this.setupFilterPredicate();
-    this.updateSummary();
-  }
+    // Debounce keystrokes so typing a search term issues one request, not one per character.
+    this.searchInput$.pipe(
+      debounceTime(300),
+      distinctUntilChanged(),
+      takeUntil(this.destroy$)
+    ).subscribe(search => this.patchQuery({ search: search || undefined, page: 1 }));
 
-  // Load data from backend database
-  loadCustomersFromDatabase() {
-    this.isLoading = true;
-    this.apiService.getCustomers(1, 100).subscribe(
-      (response) => {
-        // Map API response to component format
-        const responseData = response?.data ?? response;
-        const customerDtos = Array.isArray(responseData)
-          ? responseData
-          : Array.isArray((responseData as any)?.data)
-            ? (responseData as any).data
-            : [];
-        if (!Array.isArray(customerDtos)) {
-          console.warn('Unexpected customer response shape', response);
-        }
-
-        const customers = customerDtos.map((dto: any) => ({
-          id: dto.id || '',
-          name: dto.name,
-          email: dto.email,
-          phone: dto.phone,
-          isExisting: dto.isExisting,
-          city: dto.city
-        }));
-        this.dataSource.data = customers;
-        this.originalData = JSON.parse(JSON.stringify(customers));
-        this.addToHistory();
-        this.isLoading = false;
-      },
-      (error) => {
-        console.error('Error loading customers:', error);
-        this.snackBar.open('✗ Failed to load customers from database', 'Close', {
-          duration: 10000,
-          horizontalPosition: 'right',
-          verticalPosition: 'top',
-          panelClass: ['error-snackbar']
-        });
-        this.isLoading = false;
+    // switchMap cancels an in-flight page request when a newer query arrives,
+    // so a slow response can never overwrite a fresher one.
+    this.query$.pipe(
+      switchMap(query => {
+        this.isLoading = true;
+        return this.apiService.getCustomers(query).pipe(
+          catchError(error => {
+            console.error('Error loading customers:', error);
+            this.notify('✗ Failed to load customers from database', 'error-snackbar');
+            return of(null);
+          })
+        );
+      }),
+      takeUntil(this.destroy$)
+    ).subscribe(response => {
+      this.isLoading = false;
+      if (!response) {
+        return;
       }
-    );
+      const page = response.data;
+      this.dataSource.data = (page?.data ?? []).map(dto => this.toCustomer(dto));
+      this.totalCount = page?.total ?? 0;
+      this.selection.clear();
+      this.errors = {};
+    });
+
+    this.loadStatistics();
   }
 
-  updateSummary() {
-    this.totalCustomers = this.dataSource.data.length;
-    this.existingCustomers = this.dataSource.data.filter(c => c.isExisting).length;
-    this.newCustomers = this.dataSource.data.filter(c => !c.isExisting).length;
+  ngOnDestroy() {
+    this.destroy$.next();
+    this.destroy$.complete();
   }
 
-  setupFilterPredicate() {
-    this.dataSource.filterPredicate = (data: Customer, filter: string) => {
-      const searchStr = filter.toLowerCase();
-      return (
-        data.name.toLowerCase().includes(searchStr) ||
-        (data.id || '').toLowerCase().includes(searchStr) ||
-        data.city.toLowerCase().includes(searchStr)
-      );
-    };
+  // ---------------------------------------------------------------------------
+  // Query plumbing
+  // ---------------------------------------------------------------------------
+
+  private patchQuery(patch: Partial<CustomerQuery>) {
+    const next: CustomerQuery = { ...this.query$.value, ...patch };
+    this.pageIndex = next.page - 1;
+    this.pageSize = next.pageSize;
+    this.query$.next(next);
+  }
+
+  /** Re-issue the current query, e.g. after a mutation. */
+  private reload() {
+    this.query$.next({ ...this.query$.value });
   }
 
   onSearchChange() {
-    this.dataSource.filter = this.searchTerm;
-    if (this.dataSource.paginator) {
-      this.dataSource.paginator.firstPage();
-    }
+    this.searchInput$.next(this.searchTerm.trim());
   }
 
-  addToHistory() {
-    this.history = this.history.slice(0, this.historyIndex + 1);
-    this.history.push({ data: JSON.parse(JSON.stringify(this.dataSource.data)) });
-    this.historyIndex++;
-    this.updateSummary();
+  onPageChange(event: PageEvent) {
+    this.patchQuery({ page: event.pageIndex + 1, pageSize: event.pageSize });
   }
 
-  undo() {
-    if (this.historyIndex > 0) {
-      this.historyIndex--;
-      this.dataSource.data = JSON.parse(JSON.stringify(this.history[this.historyIndex].data));
-      this.dataSource._updateChangeSubscription();
-      this.snackBar.open('↶ Undo successful', 'Close', {
-        duration: 5000,
-        horizontalPosition: 'right',
-        verticalPosition: 'top',
-        panelClass: ['info-snackbar']
-      });
+  onSortChange(sortState: Sort) {
+    if (!sortState.direction) {
+      this.patchQuery({ sortBy: DEFAULT_SORT_BY, sortDir: DEFAULT_SORT_DIR, page: 1 });
+      return;
     }
+    this.patchQuery({
+      sortBy: sortState.active,
+      sortDir: sortState.direction as SortDirection,
+      page: 1
+    });
   }
 
-  redo() {
-    if (this.historyIndex < this.history.length - 1) {
-      this.historyIndex++;
-      this.dataSource.data = JSON.parse(JSON.stringify(this.history[this.historyIndex].data));
-      this.dataSource._updateChangeSubscription();
-      this.snackBar.open('↷ Redo successful', 'Close', {
-        duration: 5000,
-        horizontalPosition: 'right',
-        verticalPosition: 'top',
-        panelClass: ['info-snackbar']
-      });
-    }
+  private loadStatistics() {
+    this.apiService.getCustomerStats().pipe(
+      catchError(error => {
+        console.error('Error loading statistics:', error);
+        return of(null);
+      }),
+      takeUntil(this.destroy$)
+    ).subscribe(response => {
+      const stats = response?.data;
+      if (!stats) {
+        return;
+      }
+      this.totalCustomers = stats.totalCustomers;
+      this.existingCustomers = stats.existingCustomers;
+      this.newCustomers = stats.newCustomers;
+    });
   }
+
+  /** Called from the template after a change that affects the summary counts. */
+  updateSummary() {
+    this.loadStatistics();
+  }
+
+  private toCustomer(dto: CustomerDTO): Customer {
+    return {
+      key: dto.id ?? this.generateTempId(),
+      id: dto.id,
+      name: dto.name,
+      nominee: dto.nominee ?? '',
+      email: dto.email,
+      phone: dto.phone,
+      isExisting: dto.isExisting,
+      city: dto.city,
+      isNew: false,
+      dirty: false
+    };
+  }
+
+  private generateTempId(): string {
+    return `temp_${Date.now()}_${++this.tempIdCounter}`;
+  }
+
+  private notify(message: string, panelClass: string, duration: number = 5000) {
+    this.snackBar.open(message, 'Close', {
+      duration,
+      horizontalPosition: 'right',
+      verticalPosition: 'top',
+      panelClass: [panelClass]
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Validation
+  // ---------------------------------------------------------------------------
 
   validateCustomer(customer: Customer): boolean {
-    const customerId = customer.id || this.generateTempId();
-    if (!this.errors[customerId]) {
-      this.errors[customerId] = {};
-    }
-    
-    this.errors[customerId] = {};
-    
+    const rowErrors: { [field: string]: string } = {};
+
     if (!customer.name || customer.name.trim() === '') {
-      this.errors[customerId]['name'] = 'Customer name is required';
+      rowErrors['name'] = 'Customer name is required';
     }
-    
+
+    if (!customer.nominee || customer.nominee.trim() === '') {
+      rowErrors['nominee'] = 'Nominee is required';
+    }
+
     if (!customer.email || customer.email.trim() === '') {
-      this.errors[customerId]['email'] = 'Email is required';
+      rowErrors['email'] = 'Email is required';
     } else if (!this.isValidEmail(customer.email)) {
-      this.errors[customerId]['email'] = 'Invalid email format';
+      rowErrors['email'] = 'Invalid email format';
     }
-    
+
     if (!customer.phone || customer.phone.trim() === '') {
-      this.errors[customerId]['phone'] = 'Phone is required';
+      rowErrors['phone'] = 'Phone is required';
     }
-    
-    if (!customer.id || customer.id.trim() === '') {
-      this.errors[customerId]['id'] = 'Customer ID is required';
-    } else if (this.isIdDuplicate(customer)) {
-      this.errors[customerId]['id'] = 'Customer ID must be unique';
-    }
-    
+
     if (!customer.city || customer.city.trim() === '') {
-      this.errors[customerId]['city'] = 'City is required';
+      rowErrors['city'] = 'City is required';
     }
-    
-    return Object.keys(this.errors[customerId]).length === 0;
+
+    this.errors[customer.key] = rowErrors;
+    return Object.keys(rowErrors).length === 0;
   }
 
   isValidEmail(email: string): boolean {
@@ -226,116 +252,74 @@ export class CustomerListComponent {
     return emailRegex.test(email);
   }
 
-  isIdDuplicate(customer: Customer): boolean {
-    return this.dataSource.data.some(c => c.id === customer.id && c !== customer);
+  markDirty(customer: Customer) {
+    customer.dirty = true;
   }
 
-  checkDuplicate(customeriden: string) {
-    const customer = this.dataSource.data.find(c => c.id === customeriden);
-    if (!customer) return;
-    
-    const customerId = customer.id || this.generateTempId();
-    if (!this.duplicateWarnings[customerId]) {
-      this.duplicateWarnings[customerId] = {};
-    }
-    
-    const isDuplicate = this.dataSource.data.filter(c => c.id === customerId).length > 1;
-    if (isDuplicate) {
-      this.duplicateWarnings[customerId]['id'] = '⚠ This ID already exists!';
-    } else {
-      delete this.duplicateWarnings[customerId]['id'];
-      if (Object.keys(this.duplicateWarnings[customerId]).length === 0) {
-        delete this.duplicateWarnings[customerId];
-      }
-    }
-  }
-
-  generateTempId(): string {
-    return `temp_${Date.now()}_${++this.tempIdCounter}`;
-  }
+  // ---------------------------------------------------------------------------
+  // Mutations
+  // ---------------------------------------------------------------------------
 
   addCustomer() {
     const newCustomer: Customer = {
-      id: this.generateTempId(), // Temporary ID for new customer
+      key: this.generateTempId(),
       name: '',
+      nominee: '',
       email: '',
       phone: '',
       isExisting: false,
-      city: ''
+      city: '',
+      isNew: true,
+      dirty: true
     };
-    
-    // Add to local view first (for UX)
+
+    // Show the blank row at the top of the current page until it is saved.
     this.dataSource.data = [newCustomer, ...this.dataSource.data];
-    this.dataSource._updateChangeSubscription();
-    this.addToHistory();
   }
 
-  // Save customer to database (called when user finishes editing)
   saveCustomerToDatabase(customer: Customer) {
-    // Validate before saving
+    // A blur with no edit should not cost a round trip.
+    if (!customer.dirty) {
+      return;
+    }
     if (!this.validateCustomer(customer)) {
       return;
     }
 
-    this.isLoading = true;
     const dto: CustomerDTO = {
-      id: customer.id,
       name: customer.name,
+      nominee: customer.nominee,
       email: customer.email,
       phone: customer.phone,
       isExisting: customer.isExisting,
       city: customer.city
     };
 
-    // If ID is empty, it's a new customer
-    if (!customer.id || customer.id.trim() === '') {
-      this.apiService.createCustomer(dto).subscribe(
-        (response) => {
-          // Update customer with auto-generated ID from backend
-          customer.id = response.data.id;
-          this.snackBar.open('✓ Customer saved successfully!', 'Close', {
-            duration: 5000,
-            horizontalPosition: 'right',
-            verticalPosition: 'top',
-            panelClass: ['success-snackbar']
-          });
-          this.isLoading = false;
-        },
-        (error) => {
-          console.error('Error saving customer:', error);
-          this.snackBar.open('✗ Failed to save customer', 'Close', {
-            duration: 10000,
-            horizontalPosition: 'right',
-            verticalPosition: 'top',
-            panelClass: ['error-snackbar']
-          });
-          this.isLoading = false;
+    this.isLoading = true;
+    const request = customer.isNew || !customer.id
+      ? this.apiService.createCustomer(dto)
+      : this.apiService.updateCustomer(customer.id, dto);
+
+    request.subscribe({
+      next: response => {
+        const saved = response?.data;
+        if (saved?.id) {
+          customer.id = saved.id;
+          customer.key = saved.id;
         }
-      );
-    } else {
-      // Update existing customer
-      this.apiService.updateCustomer(customer.id, dto).subscribe(
-        (response) => {
-          this.snackBar.open('✓ Customer updated successfully!', 'Close', {
-            duration: 5000,
-            horizontalPosition: 'right',
-            verticalPosition: 'top',
-            panelClass: ['success-snackbar']
-          });
-          this.isLoading = false;
-        },
-        (error) => {
-          console.error('Error updating customer:', error);
-          this.snackBar.open('✗ Failed to update customer', 'Close', {
-            duration: 10000,
-            horizontalPosition: 'right',
-            verticalPosition: 'top',
-            panelClass: ['error-snackbar']
-          });
-          this.isLoading = false;
-        }
-      );
-    }
+        const wasNew = customer.isNew;
+        customer.isNew = false;
+        customer.dirty = false;
+        this.isLoading = false;
+        this.notify(wasNew ? '✓ Customer saved successfully!' : '✓ Customer updated successfully!', 'success-snackbar');
+        this.loadStatistics();
+      },
+      error: error => {
+        console.error('Error saving customer:', error);
+        this.isLoading = false;
+        this.notify(`✗ ${error?.message ?? 'Failed to save customer'}`, 'error-snackbar', 10000);
+      }
+    });
   }
 
   deleteCustomer(customer: Customer) {
@@ -345,49 +329,36 @@ export class CustomerListComponent {
     });
 
     dialogRef.afterClosed().subscribe((result: boolean) => {
-      if (result) {
-        // If customer has no ID, just remove from UI (not saved yet)
-        if (!customer.id || customer.id.trim() === '') {
-          this.dataSource.data = this.dataSource.data.filter(c => c !== customer);
-          this.dataSource._updateChangeSubscription();
-          this.addToHistory();
-          return;
-        }
-
-        // Delete from database
-        this.isLoading = true;
-        this.apiService.deleteCustomer(customer.id).subscribe(
-          () => {
-            this.dataSource.data = this.dataSource.data.filter(c => c !== customer);
-            this.dataSource._updateChangeSubscription();
-            this.addToHistory();
-            this.snackBar.open('✓ Customer deleted successfully!', 'Close', {
-              duration: 10000,
-              horizontalPosition: 'right',
-              verticalPosition: 'top',
-              panelClass: ['success-snackbar']
-            });
-            this.isLoading = false;
-          },
-          (error) => {
-            console.error('Error deleting customer:', error);
-            this.snackBar.open('✗ Failed to delete customer', 'Close', {
-              duration: 10000,
-              horizontalPosition: 'right',
-              verticalPosition: 'top',
-              panelClass: ['error-snackbar']
-            });
-            this.isLoading = false;
-          }
-        );
+      if (!result) {
+        return;
       }
+
+      // Never persisted: just drop it from the current page.
+      if (customer.isNew || !customer.id) {
+        this.dataSource.data = this.dataSource.data.filter(c => c !== customer);
+        return;
+      }
+
+      this.isLoading = true;
+      this.apiService.deleteCustomer(customer.id).subscribe({
+        next: () => {
+          this.notify('✓ Customer deleted successfully!', 'success-snackbar');
+          this.loadStatistics();
+          this.reload();
+        },
+        error: error => {
+          console.error('Error deleting customer:', error);
+          this.isLoading = false;
+          this.notify('✗ Failed to delete customer', 'error-snackbar', 10000);
+        }
+      });
     });
   }
 
   isAllSelected() {
     const numSelected = this.selection.selected.length;
     const numRows = this.dataSource.data.length;
-    return numSelected === numRows;
+    return numRows > 0 && numSelected === numRows;
   }
 
   toggleAllRows() {
@@ -400,12 +371,7 @@ export class CustomerListComponent {
 
   bulkDelete() {
     if (this.selection.selected.length === 0) {
-      this.snackBar.open('⚠ Please select customers to delete', 'Close', {
-        duration: 10000,
-        horizontalPosition: 'right',
-        verticalPosition: 'top',
-        panelClass: ['warning-snackbar']
-      });
+      this.notify('⚠ Please select customers to delete', 'warning-snackbar');
       return;
     }
 
@@ -415,56 +381,89 @@ export class CustomerListComponent {
     });
 
     dialogRef.afterClosed().subscribe((result: boolean) => {
-      if (result) {
-        const selectedWithIds = this.selection.selected.filter(c => c.id && c.id.trim() !== '');
-        const selectedWithoutIds = this.selection.selected.filter(c => !c.id || c.id.trim() === '');
-        
-        // Remove customers without IDs from UI (never saved)
-        selectedWithoutIds.forEach(c => {
-          this.dataSource.data = this.dataSource.data.filter(cus => cus !== c);
-        });
-
-        // Delete customers with IDs from database
-        if (selectedWithIds.length > 0) {
-          this.isLoading = true;
-          const idsToDelete = selectedWithIds.map(c => c.id);
-          this.apiService.bulkDeleteCustomers(idsToDelete as string[]).subscribe(
-            () => {
-              const selectedIds = new Set(idsToDelete);
-              this.dataSource.data = this.dataSource.data.filter(c => !selectedIds.has(c.id));
-              this.dataSource._updateChangeSubscription();
-              this.addToHistory();
-              this.selection.clear();
-              this.snackBar.open(`✓ ${this.selection.selected.length} customers deleted successfully!`, 'Close', {
-                duration: 10000,
-                horizontalPosition: 'right',
-                verticalPosition: 'top',
-                panelClass: ['success-snackbar']
-              });
-              this.isLoading = false;
-            },
-            (error) => {
-              console.error('Error bulk deleting customers:', error);
-              this.snackBar.open('✗ Failed to delete customers', 'Close', {
-                duration: 10000,
-                horizontalPosition: 'right',
-                verticalPosition: 'top',
-                panelClass: ['error-snackbar']
-              });
-              this.isLoading = false;
-            }
-          );
-        } else {
-          this.dataSource._updateChangeSubscription();
-          this.addToHistory();
-          this.selection.clear();
-        }
+      if (!result) {
+        return;
       }
+
+      const persisted = this.selection.selected.filter(c => !c.isNew && c.id);
+      const unsaved = this.selection.selected.filter(c => c.isNew || !c.id);
+
+      if (unsaved.length > 0) {
+        const unsavedRows = new Set(unsaved);
+        this.dataSource.data = this.dataSource.data.filter(c => !unsavedRows.has(c));
+      }
+
+      if (persisted.length === 0) {
+        this.selection.clear();
+        return;
+      }
+
+      const deletedCount = persisted.length;
+      this.isLoading = true;
+      this.apiService.bulkDeleteCustomers(persisted.map(c => c.id as string)).subscribe({
+        next: () => {
+          this.selection.clear();
+          this.notify(`✓ ${deletedCount} customers deleted successfully!`, 'success-snackbar');
+          this.loadStatistics();
+          this.reload();
+        },
+        error: error => {
+          console.error('Error bulk deleting customers:', error);
+          this.isLoading = false;
+          this.notify('✗ Failed to delete customers', 'error-snackbar', 10000);
+        }
+      });
     });
   }
 
+  // ---------------------------------------------------------------------------
+  // CSV
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Exports every row matching the current search/sort, not just the visible
+   * page, by walking the server pages at the maximum allowed page size.
+   */
   exportToCSV() {
-    const csvContent = this.convertToCSV(this.dataSource.data);
+    this.isLoading = true;
+    const baseQuery: CustomerQuery = { ...this.query$.value, page: 1, pageSize: MAX_SERVER_PAGE_SIZE };
+
+    this.apiService.getCustomers(baseQuery).pipe(
+      switchMap((first: ApiResponse<PaginatedResponse<CustomerDTO>>) => {
+        const firstPage = first?.data;
+        const rows = firstPage?.data ?? [];
+        const totalPages = firstPage?.totalPages ?? 1;
+
+        if (totalPages <= 1) {
+          return of(rows);
+        }
+
+        const remaining: Observable<ApiResponse<PaginatedResponse<CustomerDTO>>>[] = [];
+        for (let page = 2; page <= totalPages; page++) {
+          remaining.push(this.apiService.getCustomers({ ...baseQuery, page }));
+        }
+
+        return forkJoin(remaining).pipe(
+          map(responses => rows.concat(...responses.map(r => r?.data?.data ?? [])))
+        );
+      }),
+      catchError(error => {
+        console.error('Error exporting customers:', error);
+        return of(null);
+      }),
+      takeUntil(this.destroy$)
+    ).subscribe(rows => {
+      this.isLoading = false;
+      if (!rows) {
+        this.notify('✗ Failed to export customers', 'error-snackbar', 10000);
+        return;
+      }
+      this.downloadCSV(this.convertToCSV(rows));
+      this.notify(`✓ Exported ${rows.length} customers to CSV!`, 'success-snackbar');
+    });
+  }
+
+  private downloadCSV(csvContent: string) {
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const link = document.createElement('a');
     const url = URL.createObjectURL(blob);
@@ -474,76 +473,98 @@ export class CustomerListComponent {
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-    this.snackBar.open('✓ Data exported to CSV successfully!', 'Close', {
-      duration: 10000,
-      horizontalPosition: 'right',
-      verticalPosition: 'top',
-      panelClass: ['success-snackbar']
-    });
+    URL.revokeObjectURL(url);
   }
 
-  convertToCSV(data: Customer[]): string {
-    const header = ['Customer Name', 'Email', 'Phone', 'Customer ID', 'Existing or New', 'Customer Address City'];
+  convertToCSV(data: CustomerDTO[]): string {
+    const header = ['Customer Name', 'Email', 'Phone', 'Nominee', 'Existing or New', 'Customer Address City'];
     const rows = data.map(c => [
-      `"${c.name}"`,
-      `"${c.email}"`,
-      `"${c.phone}"`,
-      `"${c.id}"`,
+      `"${c.name ?? ''}"`,
+      `"${c.email ?? ''}"`,
+      `"${c.phone ?? ''}"`,
+      `"${c.nominee ?? ''}"`,
       c.isExisting ? 'Existing' : 'New',
-      `"${c.city}"`
+      `"${c.city ?? ''}"`
     ]);
     return [header, ...rows].map(row => row.join(',')).join('\n');
   }
 
+  /**
+   * Imports a CSV and persists every row, then reloads from the server so the
+   * imported customers survive paging.
+   */
   importFromCSV(event: any) {
     const file = event.target.files[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onload = (e: any) => {
-        try {
-          const csv = e.target.result;
-          const lines = csv.split('\n').slice(1);
-          const importedCustomers: Customer[] = [];
-
-          for (const line of lines) {
-            if (line.trim()) {
-              const values = this.parseCSVLine(line);
-              if (values.length >= 6) {
-                importedCustomers.push({
-                  name: values[0],
-                  email: values[1],
-                  phone: values[2],
-                  id: values[3],
-                  isExisting: values[4].toLowerCase() === 'existing',
-                  city: values[5]
-                });
-              }
-            }
-          }
-
-          if (importedCustomers.length > 0) {
-            this.dataSource.data = [...importedCustomers, ...this.dataSource.data];
-            this.dataSource._updateChangeSubscription();
-            this.addToHistory();
-            this.snackBar.open(`✓ ${importedCustomers.length} customers imported successfully!`, 'Close', {
-              duration: 10000,
-              horizontalPosition: 'right',
-              verticalPosition: 'top',
-              panelClass: ['success-snackbar']
-            });
-          }
-        } catch (error) {
-          this.snackBar.open('✗ Error importing CSV file', 'Close', {
-            duration: 10000,
-            horizontalPosition: 'right',
-            verticalPosition: 'top',
-            panelClass: ['error-snackbar']
-          });
-        }
-        event.target.value = '';
-      };
-      reader.readAsText(file);
+    if (!file) {
+      return;
     }
+
+    const reader = new FileReader();
+    reader.onload = (e: any) => {
+      let parsed: CustomerDTO[] = [];
+      try {
+        parsed = this.parseCSV(e.target.result);
+      } catch (error) {
+        console.error('Error parsing CSV:', error);
+        this.notify('✗ Error importing CSV file', 'error-snackbar', 10000);
+        event.target.value = '';
+        return;
+      }
+
+      if (parsed.length === 0) {
+        this.notify('⚠ No valid rows found in CSV', 'warning-snackbar');
+        event.target.value = '';
+        return;
+      }
+
+      this.isLoading = true;
+      // Each row is created independently; a rejected row must not abort the rest.
+      forkJoin(
+        parsed.map(dto => this.apiService.createCustomer(dto).pipe(
+          map(() => true),
+          catchError(() => of(false))
+        ))
+      ).pipe(takeUntil(this.destroy$)).subscribe(results => {
+        const imported = results.filter(Boolean).length;
+        const failed = results.length - imported;
+        this.isLoading = false;
+        this.notify(
+          failed === 0
+            ? `✓ ${imported} customers imported successfully!`
+            : `⚠ ${imported} imported, ${failed} failed (duplicate email or invalid data)`,
+          failed === 0 ? 'success-snackbar' : 'warning-snackbar',
+          10000
+        );
+        this.loadStatistics();
+        this.reload();
+      });
+
+      event.target.value = '';
+    };
+    reader.readAsText(file);
+  }
+
+  private parseCSV(csv: string): CustomerDTO[] {
+    const lines = csv.split('\n').slice(1);
+    const customers: CustomerDTO[] = [];
+
+    for (const line of lines) {
+      if (!line.trim()) {
+        continue;
+      }
+      const values = this.parseCSVLine(line);
+      if (values.length >= 6) {
+        customers.push({
+          name: values[0],
+          email: values[1],
+          phone: values[2],
+          nominee: values[3],
+          isExisting: values[4].toLowerCase() === 'existing',
+          city: values[5]
+        });
+      }
+    }
+    return customers;
   }
 
   parseCSVLine(line: string): string[] {
@@ -564,49 +585,6 @@ export class CustomerListComponent {
     }
     result.push(current.trim());
     return result;
-  }
-
-  save() {
-    // Validate all customers
-    let isValid = true;
-    for (const customer of this.dataSource.data) {
-      if (!this.validateCustomer(customer)) {
-        isValid = false;
-        break;
-      }
-    }
-
-    if (!isValid) {
-      this.snackBar.open('⚠ Please fix validation errors before saving', 'Close', {
-        duration: 10000,
-        horizontalPosition: 'right',
-        verticalPosition: 'top',
-        panelClass: ['warning-snackbar']
-      });
-      return;
-    }
-
-    this.originalData = JSON.parse(JSON.stringify(this.dataSource.data));
-    this.addToHistory();
-    this.snackBar.open('✓ Customer data saved successfully!', 'Close', {
-      duration: 10000,
-      horizontalPosition: 'right',
-      verticalPosition: 'top',
-      panelClass: ['success-snackbar']
-    });
-    console.log('Saved data:', this.dataSource.data);
-  }
-
-  cancel() {
-    this.dataSource.data = JSON.parse(JSON.stringify(this.originalData));
-    this.dataSource._updateChangeSubscription();
-    this.errors = {};
-    this.snackBar.open('↻ Changes cancelled. Data restored to last saved state.', 'Close', {
-      duration: 10000,
-      horizontalPosition: 'right',
-      verticalPosition: 'top',
-      panelClass: ['info-snackbar']
-    });
   }
 }
 
