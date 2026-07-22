@@ -31,6 +31,10 @@ public class Customer {
     @Column(nullable = false, length = 255)
     private String name;
 
+    @NotBlank(message = "Nominee is required")
+    @Column(nullable = false, length = 255)
+    private String nominee;
+
     @NotBlank(message = "Email is required")
     @Email(message = "Email should be valid")
     @Column(nullable = false, length = 255, unique = true)

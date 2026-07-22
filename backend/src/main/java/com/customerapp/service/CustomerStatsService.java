@@ -6,6 +6,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
@@ -20,13 +21,13 @@ public class CustomerStatsService {
         long existingCustomers = customerRepository.countByIsExisting(true);
         long newCustomers = totalCustomers - existingCustomers;
 
-        // Get customers by city
-        Map<String, Long> customersByCity = customerRepository.findAll()
-                .stream()
-                .collect(Collectors.groupingBy(
-                        customer -> customer.getCity(),
-                        Collectors.counting()
-                ));
+        // Get customers by city using a DB-side GROUP BY to avoid loading all rows
+        List<Object[]> rows = customerRepository.countCustomersGroupedByCity();
+        Map<String, Long> customersByCity = rows.stream()
+            .collect(Collectors.toMap(
+                r -> (String) r[0],
+                r -> ((Number) r[1]).longValue()
+            ));
 
         // Get customers by status (existing vs new)
         Map<String, Long> customersByStatus = new HashMap<>();
@@ -58,11 +59,10 @@ public class CustomerStatsService {
     }
 
     public Map<String, Long> getCustomersByCity() {
-        return customerRepository.findAll()
-                .stream()
-                .collect(Collectors.groupingBy(
-                        customer -> customer.getCity(),
-                        Collectors.counting()
-                ));
+        List<Object[]> rows = customerRepository.countCustomersGroupedByCity();
+        return rows.stream().collect(Collectors.toMap(
+            r -> (String) r[0],
+            r -> ((Number) r[1]).longValue()
+        ));
     }
 }

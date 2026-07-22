@@ -1,0 +1,12 @@
+target
+backend/target
+node_modules
+.git
+.vscode
+.gitignore
+README.md
+*.md
+*.log
+.DS_Store
+npm-debug.log*
+Dockerfile*
